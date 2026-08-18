@@ -1,0 +1,355 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum HostStatus {
+  OPEN
+  BLOCKED
+  BANNED
+}
+
+enum SessionStatus {
+  DRAFT
+  OPEN
+  FULL
+  IN_PROGRESS
+  FINISHED
+  SETTLED
+  CLOSED
+}
+
+enum VenueStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CourtStatus {
+  AVAILABLE
+  MAINTENANCE
+  INACTIVE
+}
+
+enum ParticipantStatus {
+  REGISTERED
+  CHECKED_IN
+  CANCELLED
+  ABSENT
+}
+
+enum PlayerLevel {
+  NEWBIE @map("NEWBIE")
+
+  Y_MINUS @map("Y-")
+  Y       @map("Y")
+  Y_PLUS  @map("Y+")
+
+  TBY_MINUS @map("TBY-")
+  TBY       @map("TBY")
+  TBY_PLUS  @map("TBY+")
+
+  TB_MINUS @map("TB-")
+  TB       @map("TB")
+  TB_PLUS  @map("TB+")
+
+  TBK @map("TBK")
+
+  @@map("player_level")
+}
+
+enum ParticipantRelationshipType {
+  PREFER_TO_PLAY_WITH
+  AVOID_PLAYING_WITH
+}
+
+enum MatchStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum MatchTeam {
+  TEAM_A
+  TEAM_B
+}
+
+enum MatchParticipantStatus {
+  ASSIGNED
+  PLAYING
+  COMPLETED
+  REMOVED
+}
+
+model Host {
+  // Lấy đúng id từ auth.users của Supabase
+  id        String     @id @db.Uuid
+  username  String     @unique
+  name      String
+  phone     String
+  gender    Gender?
+  avatarUrl String?    @map("avatar_url")
+  status    HostStatus @default(OPEN)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  shuttlecocks Shuttlecock[]
+
+  // Một host có thể tạo nhiều buổi cầu
+  sessions Session[]
+
+  @@map("hosts")
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  ONLINE_PAYMENT
+}
+
+model Session {
+  id     String @id @default(uuid()) @db.Uuid
+  hostId String @map("host_id") @db.Uuid
+
+  totalCourtPrice Decimal? @map("total_court_price") @db.Decimal(12, 2)
+  malePrice       Decimal? @map("male_price") @db.Decimal(12, 2)
+  femalePrice     Decimal? @map("female_price") @db.Decimal(12, 2)
+
+  startTime DateTime @default(now()) @map("start_time") @db.Timestamptz(6)
+  endTime   DateTime @default(now()) @map("end_time") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  status SessionStatus @default(DRAFT)
+
+  host Host @relation(fields: [hostId], references: [id], onDelete: Restrict)
+
+  sessionCourts     SessionCourt[]
+  participants      Participant[]
+  matches           Match[]
+  shuttlecockUsages SessionShuttleUsage[]
+  invoices          Invoice[]
+  auditLogs         SessionAuditLog[]
+
+  @@index([hostId, status])
+  @@index([startTime])
+  @@map("sessions")
+}
+
+model Venue {
+  id      String      @id @default(uuid()) @db.Uuid
+  name    String
+  address String
+  note    String?
+  status  VenueStatus @default(ACTIVE)
+
+  courts Court[]
+
+  @@index([status])
+  @@map("venues")
+}
+
+model Court {
+  id      String      @id @default(uuid()) @db.Uuid
+  venueId String      @map("venue_id") @db.Uuid
+  name    String
+  price   Decimal     @db.Decimal(12, 2)
+  status  CourtStatus @default(AVAILABLE)
+  venue   Venue       @relation(fields: [venueId], references: [id], onDelete: Restrict)
+
+  sessionCourts SessionCourt[]
+  matches       Match[]
+
+  // Không cho hai sân cùng tên trong cùng một địa điểm.
+  @@unique([venueId, name])
+  @@index([venueId, status])
+  @@map("courts")
+}
+
+model SessionCourt {
+  sessionId String @map("session_id") @db.Uuid
+  courtId   String @map("court_id") @db.Uuid
+
+  startTime DateTime @map("time_start") @db.Timestamptz(6)
+  endTime   DateTime @map("time_end") @db.Timestamptz(6)
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  court   Court   @relation(fields: [courtId], references: [id], onDelete: Restrict)
+
+  // Khóa chính kép: một sân chỉ xuất hiện một lần trong một Session.
+  @@id([sessionId, courtId])
+  // Hỗ trợ kiểm tra sân có bị trùng lịch không.
+  @@index([courtId, startTime, endTime])
+  @@map("session_courts")
+}
+
+model Participant {
+  id        String @id @default(uuid()) @db.Uuid
+  sessionId String @map("session_id") @db.Uuid
+
+  name   String
+  phone  String?
+  gender Gender?
+  level  PlayerLevel?
+  status ParticipantStatus @default(REGISTERED)
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  relationshipsAsPlayerA ParticipantRelationship[] @relation("RelationshipPlayerA")
+  relationshipsAsPlayerB ParticipantRelationship[] @relation("RelationshipPlayerB")
+  matchParticipants      MatchParticipant[]
+  invoices               Invoice[]
+
+  // Một số điện thoại không được đăng ký hai lần trong cùng một buổi.
+  @@unique([sessionId, phone])
+  @@index([sessionId])
+  @@map("participants")
+}
+
+model ParticipantRelationship {
+  id           String                      @id @default(uuid()) @db.Uuid
+  playerAId    String                      @map("player_a_id") @db.Uuid
+  playerBId    String                      @map("player_b_id") @db.Uuid
+  relationship ParticipantRelationshipType
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  playerA Participant @relation("RelationshipPlayerA", fields: [playerAId], references: [id], onDelete: Cascade)
+  playerB Participant @relation("RelationshipPlayerB", fields: [playerBId], references: [id], onDelete: Cascade)
+
+  // Một cặp người chơi chỉ có một thiết lập quan hệ.
+  @@unique([playerAId, playerBId])
+  @@index([playerAId])
+  @@index([playerBId])
+  @@map("participant_relationships")
+}
+
+model Match {
+  id        String @id @default(uuid()) @db.Uuid
+  sessionId String @map("session_id") @db.Uuid
+  courtId   String @map("court_id") @db.Uuid
+
+  // Thứ tự trận trong một Session: trận 1, trận 2...
+  matchNo Int @map("match_no")
+
+  status MatchStatus @default(PENDING)
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  court   Court   @relation(fields: [courtId], references: [id], onDelete: Restrict)
+
+  participants MatchParticipant[]
+
+  // Không có hai trận cùng số thứ tự trong một buổi cầu.
+  @@unique([sessionId, matchNo])
+  @@index([sessionId, status])
+  @@index([courtId, status])
+  @@map("matches")
+}
+
+model MatchParticipant {
+  id            String @id @default(uuid()) @db.Uuid
+  matchId       String @map("match_id") @db.Uuid
+  participantId String @map("participant_id") @db.Uuid
+
+  team   MatchTeam
+  status MatchParticipantStatus @default(ASSIGNED)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  match       Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  participant Participant @relation(fields: [participantId], references: [id], onDelete: Restrict)
+
+  // Một Participant chỉ được thêm một lần vào cùng một Match.
+  @@unique([matchId, participantId])
+  @@index([participantId, status])
+  @@map("match_participants")
+}
+
+model Shuttlecock {
+  id     String @id @default(uuid()) @db.Uuid
+  hostId String @map("host_id") @db.Uuid
+
+  name          String
+  stockQuantity Int    @default(0) @map("stock_quantity")
+
+  // Giá của một quả cầu, không phải giá cả ống.
+  pricePerUnit Decimal @map("price_per_unit") @db.Decimal(12, 2)
+
+  isDeleted Boolean @default(false) @map("is_deleted")
+
+  host   Host                  @relation(fields: [hostId], references: [id], onDelete: Restrict)
+  usages SessionShuttleUsage[]
+
+  @@index([hostId, isDeleted])
+  @@map("shuttlecocks")
+}
+
+model SessionShuttleUsage {
+  id            String @id @default(uuid()) @db.Uuid
+  sessionId     String @map("session_id") @db.Uuid
+  shuttlecockId String @map("shuttlecock_id") @db.Uuid
+
+  quantity   Int
+  totalMoney Decimal @map("total_money") @db.Decimal(12, 2)
+
+  session     Session     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  shuttlecock Shuttlecock @relation(fields: [shuttlecockId], references: [id], onDelete: Restrict)
+
+  // Một loại cầu được tổng hợp một dòng trong một Session.
+  @@unique([sessionId, shuttlecockId])
+  @@index([sessionId])
+  @@index([shuttlecockId])
+  @@map("session_shuttle_usages")
+}
+
+model Invoice {
+  id            String @id @default(uuid()) @db.Uuid
+  sessionId     String @map("session_id") @db.Uuid
+  participantId String @map("participant_id") @db.Uuid
+
+  price         Decimal        @db.Decimal(12, 2)
+  status        InvoiceStatus  @default(PENDING)
+  paymentMethod PaymentMethod? @map("payment_method")
+
+  paidAt DateTime? @map("paid_at") @db.Timestamptz(6)
+
+  session     Session     @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  participant Participant @relation(fields: [participantId], references: [id], onDelete: Restrict)
+
+  // Một người chỉ có một hóa đơn trong một Session.
+  @@unique([sessionId, participantId])
+  @@index([sessionId, status])
+  @@index([participantId, status])
+  @@map("invoices")
+}
+
+model SessionAuditLog {
+  id        String @id @default(uuid()) @db.Uuid
+  sessionId String @map("session_id") @db.Uuid
+
+  action    String
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@index([sessionId, createdAt])
+  @@map("session_audit_logs")
+}
